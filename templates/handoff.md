@@ -1,0 +1,11 @@
+# Handoff (overwrite each turn; keep <= 35 lines)
+- **Updated by**: <ROLE> after THREAD post [n]
+- **Step / Round**: <e.g. build step 1 | discuss round 1, after BUILDER reply>
+- **Last THREAD post**: <[n]>
+- **Open IDs**: <e.g. F1.2 | none>
+- **Settled IDs (do NOT re-check)**: <e.g. F1.1 (AGREE+fixed), F1.3 (WITHDRAWN) | none>
+- **Touched code & anchors**:
+  - `<path>:<start>-<end>` — <symbol / change>
+- **Last test run**: `<exact command>` -> <pass/fail + fakes/scope>
+- **Next agent — look at / skip**: <exact files:lines to inspect; what to skip>
+- **Knowledge candidates**: <durable facts for knowledge/*.md | none>
