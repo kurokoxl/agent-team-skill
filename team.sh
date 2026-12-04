@@ -3,7 +3,8 @@
 #   team.sh init                                            set up .agents/team/ in this repo
 #   team.sh new <task_dir> ["<topic>"]                      scaffold a task folder
 #   team.sh turn <task_dir> <ROLE> "<instr>" [full|lite]    one agent turn (BUILDER|REVIEWER|JUDGE)
-#   team.sh discuss <task_dir> [rounds]                     review -> reply -> defend -> judge -> fix, until VERDICT: PASS
+#   team.sh discuss <task_dir> [rounds]                     review -> judge -> (LEAD decides disputes) -> fix, until VERDICT: PASS
+#   team.sh resume <task_dir> [rounds]                      after LEAD's CONFIRMED/REJECTED post: fix, then continue the loop
 #   team.sh prompt <task_dir> <ROLE> "<instr>" [full|lite]  print the prompt (for LEAD via Agent tool)
 #   team.sh status <task_dir>                               show latest PROGRESS, HANDOFF, and last post
 # Agents talk through <task_dir>/THREAD.md and log to <task_dir>/PROGRESS.md.
@@ -166,32 +167,52 @@ turn() { # task role instr [mode=full]
 last_post() { awk '/^### \[[0-9]+\]/{buf=""; cap=1} cap{buf=buf $0 "\n"} END{printf "%s", buf}' "$1/THREAD.md"; }
 verdict() { last_post "$1" | grep -E '^[[:space:]*_>]*VERDICT: (PASS|FAIL)[[:space:]*_]*$' | tail -1; }
 
-discuss() { # task rounds
-  local task=$1 rounds=${2:-2} r rev_instr reply_post need_fix
-  for r in $(seq 1 "$rounds"); do
+FIX_INSTR="Fix ONLY findings the JUDGE marked AGREE in its latest ruling, plus findings the LEAD marked CONFIRMED in a later LEAD post. Never fix a finding the JUDGE marked DISAGREE unless the LEAD CONFIRMED it, and never fix one the LEAD REJECTED. Stay within SPEC.md scope. Add tests, run the test commands in SPEC.md/CONTEXT.md/REPORT.md, append results to REPORT.md, post a summary per finding ID, record per finding ID in HANDOFF.md (file:start-end, test cmd + pass/fail counts, untouched files REVIEWER can skip), and refresh any diff files named in SPEC.md."
+
+# Review loop (per round):
+#   REVIEWER posts findings + VERDICT  ->  PASS ends the loop
+#   JUDGE replies per finding: AGREE / DISAGREE: <evidence> / QUESTION
+#   any DISAGREE/QUESTION -> stop with LEAD_DECISION_NEEDED (exit 3); LEAD posts CONFIRMED/REJECTED per ID,
+#                            then runs: team.sh resume <task> [rounds]
+#   otherwise              -> BUILDER fixes the AGREE items, next round re-reviews only the fixes
+review_rounds() { # task first_round last_round
+  local task=$1 first=$2 last=$3 r rev_instr jpost ids
+  for r in $(seq "$first" "$last"); do
     if [ "$r" -eq 1 ]; then
       rev_instr="Review round 1: start from the diff files named in SPEC.md/CONTEXT.md (or git diff); open source files only for surrounding context or callers. Check against REQUIREMENTS/SPEC and the non-negotiables. Number findings F1.<n> with file:line and a concrete fix. Nits under 'Nits'. End with VERDICT: PASS or VERDICT: FAIL."
     else
-      rev_instr="Re-review round $r: verify ONLY BUILDER's fixes for prior AGREED/CONFIRMED IDs and any lines newly touched since round $((r-1)). Do NOT re-audit unchanged code or settled/withdrawn IDs unless a fix touched them, and do NOT re-run tests BUILDER just passed unless disputing runtime behaviour. Number any new regression F${r}.<n>. End with VERDICT: PASS or VERDICT: FAIL."
+      rev_instr="Re-review round $r: verify ONLY BUILDER's fixes for the findings fixed last round and any lines newly touched since. Do NOT re-audit unchanged code or settled IDs (JUDGE DISAGREE + LEAD REJECTED, or already fixed) unless a fix touched them, and do NOT re-run tests BUILDER just passed unless disputing runtime behaviour. Number any new regression F${r}.<n>. End with VERDICT: PASS or VERDICT: FAIL."
     fi
     turn "$task" REVIEWER "$rev_instr" || return 1
     if verdict "$task" | grep -q PASS; then echo "PASS (round $r)" | tee -a "$task/discuss.log"; return 0; fi
-    turn "$task" BUILDER "Reply to every open finding ID in the REVIEWER's latest post: AGREE / DISAGREE: <evidence> / QUESTION / PARTLY. Check the code first. Do NOT change code this turn." lite || return 1
-    reply_post=$(last_post "$task")
-    need_fix=0
-    echo "$reply_post" | grep -qwE 'AGREED?' && need_fix=1
-    if echo "$reply_post" | grep -qwE 'DISAGREE|QUESTION|PARTLY'; then
-      turn "$task" REVIEWER "Answer BUILDER's DISAGREE/QUESTION/PARTLY replies with evidence: WITHDRAWN or defend. No new findings." lite || return 1
-      turn "$task" JUDGE "Rule on every finding still disputed (not AGREED, not WITHDRAWN): open the cited code, verify (a tiny test if it is about runtime behaviour), verdict CONFIRMED / WRONG / NOT A PROBLEM with one line of evidence. Flag any AGREED finding you think is wrong. No code changes." lite || return 1
-      last_post "$task" | grep -qwE 'CONFIRMED' && need_fix=1
+    turn "$task" JUDGE "Reply to EVERY finding ID in the REVIEWER's latest post (not Nits): open the cited code, verify (a tiny test if the claim is about runtime behaviour), and answer AGREE (real, must fix) / DISAGREE: <evidence> (claim wrong, or true but harmless/out of scope) / QUESTION: <what LEAD must decide>. One line of evidence each. No code changes." lite || return 1
+    jpost=$(last_post "$task")
+    if echo "$jpost" | grep -qwE 'DISAGREE|QUESTION'; then
+      ids=$(echo "$jpost" | grep -wE 'DISAGREE|QUESTION' | grep -oE 'F[0-9]+\.[0-9]+' | sort -u | tr '\n' ' ')
+      echo "[$(date +%H:%M:%S)] LEAD_DECISION_NEEDED round=$r ids: ${ids:-see JUDGE post} — LEAD posts 'F<id>: CONFIRMED|REJECTED' in THREAD.md, then runs: team.sh resume $task" | tee -a "$task/discuss.log"
+      echo "$r" > "$task/.review_round"
+      return 3
     fi
-    if [ "$need_fix" -eq 1 ]; then
-      turn "$task" BUILDER "Fix ONLY findings AGREED or CONFIRMED by JUDGE (not flagged wrong), within SPEC.md scope. Add tests, run the test commands in SPEC.md/CONTEXT.md/REPORT.md, append results to REPORT.md, post a summary per finding ID, record per finding ID in HANDOFF.md (file:start-end, test cmd + pass/fail counts, untouched files REVIEWER can skip), and refresh any diff files named in SPEC.md." || return 1
+    if echo "$jpost" | grep -qwE 'AGREE'; then
+      turn "$task" BUILDER "$FIX_INSTR" || return 1
     else
-      echo "No AGREED/CONFIRMED findings to fix (round $r); skipping BUILDER fix." | tee -a "$task/discuss.log"
+      echo "JUDGE agreed with no finding (round $r); skipping BUILDER fix." | tee -a "$task/discuss.log"
     fi
   done
-  echo "No PASS after $rounds rounds; LEAD decides." | tee -a "$task/discuss.log"
+  echo "No PASS after round $last; LEAD decides." | tee -a "$task/discuss.log"
+}
+
+discuss() { # task rounds
+  review_rounds "$1" 1 "${2:-2}"
+}
+
+resume() { # task [rounds]  — after LEAD posted CONFIRMED/REJECTED decisions
+  local task=$1 rounds=${2:-2} r
+  r=$(cat "$task/.review_round" 2>/dev/null || echo 1)
+  rm -f "$task/.review_round"
+  turn "$task" BUILDER "$FIX_INSTR" || return 1
+  [ "$r" -lt "$rounds" ] || { echo "Fixes applied after round $r (max $rounds); LEAD reviews or runs team.sh discuss again." | tee -a "$task/discuss.log"; return 0; }
+  review_rounds "$task" $((r + 1)) "$rounds"
 }
 
 new_task() { # task_dir [topic]
@@ -236,7 +257,8 @@ case "${1:-}" in
   new) [ -n "${2:-}" ] || { echo "usage: team.sh new <task_dir> [\"<topic>\"]"; exit 2; }; new_task "$2" "${3:-}" ;;
   turn) [ -n "${4:-}" ] || { echo "usage: team.sh turn <task> <ROLE> \"<instr>\" [full|lite]"; exit 2; }; turn "$2" "$3" "$4" "${5:-full}" ;;
   discuss) [ -n "${2:-}" ] || { echo "usage: team.sh discuss <task> [rounds]"; exit 2; }; discuss "$2" "${3:-2}" ;;
+  resume) [ -n "${2:-}" ] || { echo "usage: team.sh resume <task> [rounds]"; exit 2; }; resume "$2" "${3:-2}" ;;
   prompt) [ -n "${4:-}" ] || { echo "usage: team.sh prompt <task> <ROLE> \"<instr>\" [full|lite]"; exit 2; }; prompt_for "$3" "$2" "$4" "${5:-full}" ;;
   status) [ -n "${2:-}" ] || { echo "usage: team.sh status <task>"; exit 2; }; status "$2" ;;
-  *) echo "usage: team.sh init | new <task> [\"<topic>\"] | turn <task> <ROLE> \"<instr>\" [full|lite] | discuss <task> [rounds] | prompt <task> <ROLE> \"<instr>\" [full|lite] | status <task>"; exit 2 ;;
+  *) echo "usage: team.sh init | new <task> [\"<topic>\"] | turn <task> <ROLE> \"<instr>\" [full|lite] | discuss <task> [rounds] | resume <task> [rounds] | prompt <task> <ROLE> \"<instr>\" [full|lite] | status <task>"; exit 2 ;;
 esac

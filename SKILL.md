@@ -10,9 +10,9 @@ description: Run a multi-model agent team on any code project — Claude leads (
 | Role | Primary (agy) | Fallback (agy quota out / agy fails) | Job |
 |---|---|---|---|
 | LEAD | you (this Claude Code session) | — | Requirements, decisions with the owner, plan, direct, supervise, verify, deploy, report |
-| BUILDER | `gemini-4-hydrogen-high` | Claude Code `haiku` | Writes code + tests, replies to findings, fixes agreed/confirmed items |
-| REVIEWER | `gemini-4-neon-medium` | Claude Code `sonnet` | Reviews diffs for correctness/safety, defends or withdraws findings |
-| JUDGE | agy `claude-sonnet-5-5-medium` | Claude Code `sonnet` | Rules on disputed findings: CONFIRMED / WRONG / NOT A PROBLEM |
+| BUILDER | `gemini-4-hydrogen-high` | Claude Code `haiku` | Writes code + tests; fixes only findings JUDGE agreed or LEAD confirmed (never argues findings) |
+| REVIEWER | `gemini-4-neon-medium` | Claude Code `sonnet` | Reviews diffs for correctness/safety, posts findings + VERDICT |
+| JUDGE | agy `claude-sonnet-5-5-medium` | Claude Code `sonnet` | Replies to every finding: AGREE / DISAGREE: <evidence> / QUESTION |
 
 Models are overridable in `.agents/team/team.config` (created by `init`). `team.sh` finds `agy` and `claude` on PATH or in their default install folders (override with env `AGY=` / `CLAUDE=`).
 Fallback: agy non-zero exit (or quota/rate-limit text with no post written) → Claude Code CLI with the fallback model (prompt passed via stdin). When agy fails with quota/rate-limit text, `team.sh` touches `.agents/team/.agy_down_<model>` and skips agy for `AGY_COOLDOWN_MIN=360` minutes (`rm` the file to retry early). If a turn ends without appending to `THREAD.md`, `team.sh` logs `NO_POST role=<ROLE>` and returns 1. If the Claude CLI is not logged in, the log shows `FALLBACK_NEEDS_LEAD role=<ROLE> model=<m>`: LEAD runs that turn with the Agent tool (`team.sh prompt <task> <ROLE> "<instr>" [full|lite]`). Permanent fix: run `claude` once in a terminal and log in.
@@ -31,7 +31,7 @@ Fallback: agy non-zero exit (or quota/rate-limit text with no post written) → 
 ## Task flow
 1. `bash <skill_dir>/team.sh new work/<topic>_<yyyymmdd> "<topic>"` — creates `PROGRESS.md`, `THREAD.md`, `HANDOFF.md`, and `CONTEXT.md`. LEAD fills `REQUIREMENTS.md`, `PLAN.md`, `CONTEXT.md` (optional for tiny tasks), `SPEC.md`, and the first LEAD post in `THREAD.md`. Keep copies of any external/server files in the task folder, plus a `base/` copy for diffs.
 2. Build: `bash <skill_dir>/team.sh turn work/<task> BUILDER "Implement PLAN.md step 1 per SPEC.md. Write REPORT.md."` (run in background).
-3. Review loop: `bash <skill_dir>/team.sh discuss work/<task> [rounds=2]` (background). Round 1 reviews from the diff; Round 2+ verifies only fixes and newly touched lines. Reply/defend/judge turns run in `lite` mode; REVIEWER-defend + JUDGE are skipped when there is no `DISAGREE`/`QUESTION`/`PARTLY`, and BUILDER fix is skipped when nothing is `AGREED`/`CONFIRMED`. Stops on `VERDICT: PASS`; otherwise LEAD decides.
+3. Review loop: `bash <skill_dir>/team.sh discuss work/<task> [rounds=2]` (background). Per round: REVIEWER posts findings + VERDICT (PASS ends) → JUDGE replies per finding AGREE / DISAGREE: <evidence> / QUESTION (`lite`) → if any DISAGREE/QUESTION the loop stops with `LEAD_DECISION_NEEDED` (exit 3): LEAD verifies, posts `F<id>: CONFIRMED` or `F<id>: REJECTED` per disputed ID in THREAD.md, then runs `team.sh resume work/<task>` → BUILDER fixes JUDGE-AGREE + LEAD-CONFIRMED items → next round re-reviews only the fixes. No disputes → BUILDER fixes the AGREE items straight away. Max rounds reached → LEAD decides.
 4. LEAD verifies, tests, gets owner OK, deploys, reports.
 5. **Closeout (LEAD, after owner OK/deploy)**: write `<task>/SUMMARY.md` (`<= 15 lines`: what changed + `file:lines`, tests run, decisions, known gaps, lessons); merge settled durable facts into `.agents/team/knowledge/*.md` (refresh verified stamps); add one line to `INDEX.md` `## Recent tasks`. Future tasks read `SUMMARY.md`, never old `THREAD.md`.
 

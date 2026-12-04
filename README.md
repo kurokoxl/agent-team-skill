@@ -13,15 +13,15 @@ A [Claude Code](https://claude.com/claude-code) skill that runs a small team of 
      ▼          ▼              ▼
   BUILDER    REVIEWER        JUDGE
   Hydrogen   Neon            Sonnet
-  writes     finds bugs      settles
-  code       in the diff     disputes
+  writes     finds bugs      checks each
+  code       in the diff     finding
      └──── THREAD.md (shared channel) ────┘
 ```
 
 ## Why
 
 - **Cheaper.** The lead (an expensive model) plans and checks. Fast, cheap models write and review the code.
-- **Fewer wrong fixes.** A reviewer's claim must cite a file and line or a test. The builder can push back. A judge from a different model family rules on disputes, so one model's blind spots don't decide.
+- **Fewer wrong fixes.** A reviewer's claim must cite a file and line or a test. A judge from a different model family checks every finding against the code, and the lead makes the final call on any dispute, so one model's blind spots don't decide.
 - **No re-reading the project every turn.** Each turn starts from short notes the team keeps: project facts, the role's own memory, and a handoff note from the previous agent. Agents then open only the few code lines they need.
 - **You can follow it.** Every turn logs progress lines, and the whole discussion is in one Markdown file.
 
@@ -30,9 +30,9 @@ A [Claude Code](https://claude.com/claude-code) skill that runs a small team of 
 | Role | Default model | Fallback | Job |
 |---|---|---|---|
 | LEAD | your Claude Code session | — | Gets your requirements, negotiates design choices with you, writes the plan, runs the team, checks the diff, runs real tests, deploys after your OK |
-| BUILDER | `gemini-4-hydrogen-high` (agy) | Claude `haiku` | Writes code and tests, answers review findings, fixes what was agreed |
-| REVIEWER | `gemini-4-neon-medium` (agy) | Claude `sonnet` | Reviews diffs, defends or withdraws findings, gives the final PASS |
-| JUDGE | `claude-sonnet-5-5-medium` (agy) | Claude `sonnet` | Rules on disputed findings: CONFIRMED, WRONG or NOT A PROBLEM |
+| BUILDER | `gemini-4-hydrogen-high` (agy) | Claude `haiku` | Writes code and tests; fixes only what the judge agreed or the lead confirmed |
+| REVIEWER | `gemini-4-neon-medium` (agy) | Claude `sonnet` | Reviews diffs, posts findings, gives the final PASS |
+| JUDGE | `claude-sonnet-5-5-medium` (agy) | Claude `sonnet` | Replies to every finding: AGREE, DISAGREE (with evidence) or QUESTION |
 
 Change models per project in `.agents/team/team.config`. When agy hits its quota, the turn falls back to the Claude Code CLI automatically, and agy is skipped for 6 hours.
 
@@ -79,12 +79,14 @@ The lead then:
 
 ```
 REVIEWER  posts findings F1.1, F1.2 … → VERDICT: PASS / FAIL
-BUILDER   replies per finding: AGREE / DISAGREE <evidence> / QUESTION
-REVIEWER  withdraws or defends            (skipped if nobody disagrees)
-JUDGE     rules on what is still disputed (skipped if nothing is disputed)
+JUDGE     replies per finding: AGREE / DISAGREE <evidence> / QUESTION
+LEAD      (main chat) takes the final decision on what is still disputed:
+          CONFIRMED or REJECTED per finding   (skipped if nothing is disputed)
 BUILDER   fixes only AGREED or CONFIRMED items, runs the tests
           … repeat until PASS (default max 2 rounds, then the lead decides)
 ```
+
+If the judge disagrees with or questions any finding, the loop pauses (`LEAD_DECISION_NEEDED`). The lead checks the code, posts `F1.2: CONFIRMED` or `F1.2: REJECTED`, and runs `team.sh resume`. The builder never argues findings; it only fixes.
 
 Rounds after the first check only the new fixes. They don't re-audit settled items.
 
@@ -131,7 +133,8 @@ Before every turn the script compares that commit with git:
 team.sh init                                         # set up .agents/team/ in this repo
 team.sh new     <task_dir> "<topic>"                 # scaffold a task folder
 team.sh turn    <task_dir> <ROLE> "<instr>" [full|lite]   # run one agent turn
-team.sh discuss <task_dir> [rounds]                  # review → reply → defend → judge → fix
+team.sh discuss <task_dir> [rounds]                  # review → judge → (lead decides disputes) → fix
+team.sh resume  <task_dir> [rounds]                  # after the lead decided: fix, then continue
 team.sh status  <task_dir>                           # last progress lines + handoff + latest post
 team.sh prompt  <task_dir> <ROLE> "<instr>" [full|lite]   # print the exact prompt
 ```
@@ -143,7 +146,7 @@ team.sh prompt  <task_dir> <ROLE> "<instr>" [full|lite]   # print the exact prom
 - About 8.5 KB of context is pasted into each prompt, with caps per file. A typical full prompt is around 4–5 KB.
 - Agents are told what **not** to open: `SKILL.md`, logs, other roles' memory, other task folders.
 - Source reads are capped at 150 lines unless the spec asks for a whole file.
-- Defend and judge turns are skipped when nobody disagrees.
+- The lead is pulled in only when the judge disagrees with or questions a finding; otherwise the builder fixes straight away.
 - Only the reviewer (on PASS) and the lead (at closeout) write to the shared knowledge, so it stays curated.
 
 ## Fallback when a model is unavailable
