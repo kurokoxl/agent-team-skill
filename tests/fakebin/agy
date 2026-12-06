@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+set -u
+
+if [ "${1:-}" = "models" ]; then
+  printf 'Fetching available models...\nm-one\tModel One\nm-two\tModel Two\n'
+  exit 0
+fi
+
+name="agy"
+log_dir="${FAKE_LOG:-}"
+if [ -n "$log_dir" ]; then
+  mkdir -p "$log_dir"
+  if [ $# -gt 0 ]; then
+    printf '%s\n' "$@" > "$log_dir/$name.args"
+  else
+    : > "$log_dir/$name.args"
+  fi
+  prompt_file="$log_dir/$name.prompt"
+else
+  prompt_file="$(mktemp)"
+  trap 'rm -f "$prompt_file"' EXIT
+fi
+
+has_p_val=0
+prompt=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -p)
+      if [ $# -ge 2 ]; then
+        case "$2" in
+          --model|--dangerously-skip-permissions|--allow-all|--add-dir|--print-timeout|-m)
+            ;;
+          *)
+            has_p_val=1
+            prompt="$2"
+            shift 2
+            continue
+            ;;
+        esac
+      fi
+      shift
+      ;;
+    --model|--add-dir|--print-timeout|-m)
+      shift 2 2>/dev/null || shift
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+
+if [ "$has_p_val" -eq 1 ]; then
+  printf '%s' "$prompt" > "$prompt_file"
+else
+  cat > "$prompt_file"
+fi
+
+mode="${FAKE_MODE_AGY:-ok}"
+case "$mode" in
+  ok)
+    thread=$(sed -n 's/.*Post in \([^[:space:]]*THREAD\.md\).*/\1/p' "$prompt_file" | head -n 1)
+    if [ -n "$thread" ]; then
+      printf '\n### [9] FAKE\n' >> "$thread"
+    fi
+    exit 0
+    ;;
+  quota)
+    echo "429 quota exceeded"
+    exit 1
+    ;;
+  error)
+    exit 1
+    ;;
+  nopost)
+    exit 0
+    ;;
+  sleep)
+    exec sleep 5
+    ;;
+  *)
+    exit 0
+    ;;
+esac
